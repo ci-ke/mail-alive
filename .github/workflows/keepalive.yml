@@ -56,26 +56,17 @@ jobs:
           CLASH_CONTROLLER_PORT: ${{ vars.CLASH_CONTROLLER_PORT }}
           # 只写最小摘要到该文件（完整日志留在 Actions 页面）
           RESULT_FILE: result.txt
-        run: |
-          if ! node keepalive.mjs; then
-            echo "LOGIN_FAILED=1" >> "$GITHUB_ENV"
-            exit 1
-          fi
+        run: node keepalive.mjs
 
-      # 失败的运行也照样提交记录（if: always()）；任务整体仍会变红
+      # 只有运行成功才提交记录；失败时保留工作区原样，不产生提交
       - name: 提交运行记录
-        if: always()
+        if: success()
         run: |
           if [ -n "$(git status --porcelain result.txt)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add result.txt
-            if [ "${LOGIN_FAILED:-}" = "1" ]; then
-              MSG="keepalive failed @ $(date -u +%F)"
-            else
-              MSG="keepalive ok @ $(date -u +%F)"
-            fi
-            git commit -m "$MSG"
+            git commit -m "keepalive @ $(date -u +%F)"
             git push
           else
             echo "result.txt 无变化，跳过提交"

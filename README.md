@@ -74,7 +74,7 @@ workflow 已在 `.github/workflows/keepalive.yml`：每周一北京时间 11:23 
 3. （可选）**Variables** 里按需添加 `CLASH_NODE_FILTER`、`CLASH_MAX_NODES`、`CLASH_TEST_URL`、`CLASH_GROUP`、`CLASH_SUB_UA`、`CLASH_MIXED_PORT`、`CLASH_CONTROLLER_PORT`，留空即用默认值。
 4. Actions → 「邮箱保活」→ Run workflow 手动跑一次验证。
 
-运行日志直接打印在 Actions 页面；仓库里的 `result.txt` 只有一行摘要（运行时间 / 成功与否 / 最新邮件时间），失败的运行也会提交记录并把任务标红。
+运行日志直接打印在 Actions 页面；仓库里的 `result.txt` 只有一行摘要（运行时间 / 成功与否 / 最新邮件时间），仅成功时提交，失败的运行只把任务标红、不产生提交。
 
 ## 被风控后如何解除
 
