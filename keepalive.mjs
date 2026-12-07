@@ -87,6 +87,8 @@ const REQUEST_TIMEOUT_MS = 20_000;
 // 生命周期（生成配置→启动→等订阅加载→登录→退出时关闭），CI 与本地行为完全一致。
 let PROXY_URL = process.env.HTTPS_PROXY?.trim() || "";
 let CLASH_API = process.env.CLASH_API?.trim() || "";
+/** 自动管理内核时的日志路径；预检全部失败时取尾部打印，便于定位拨号错误 */
+let mihomoLogPath = "";
 const CLASH_GROUP = process.env.CLASH_GROUP?.trim() || "PROXY";
 const CLASH_MAX_NODES = Math.max(1, Number(process.env.CLASH_MAX_NODES || 10));
 /** 节点可用性预检地址：能访问外网（Google 204）才算可用，避免拿坏节点去碰邮箱登录 */
@@ -534,12 +536,15 @@ async function startMihomo(subUrl) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mail-alive-"));
   const configPath = writeMihomoConfig(dir, subUrl);
   const logPath = path.join(dir, "mihomo.log");
+  mihomoLogPath = logPath;
 
   // 订阅链接等敏感内容经脱敏器打码（子串 token 已在 installScrubber 注册）
   PROXY_URL = `http://127.0.0.1:${CLASH_MIXED_PORT}`;
   CLASH_API = `http://127.0.0.1:${CLASH_CONTROLLER_PORT}`;
 
   const logStream = fs.createWriteStream(logPath, { flags: "w" });
+  // 子进程被杀与日志流关闭存在竞态，残余写入的 EPIPE/写后关闭不应弄崩脚本
+  logStream.on("error", () => {});
   const child = spawn(bin, ["-d", dir, "-f", configPath], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -555,17 +560,37 @@ async function startMihomo(subUrl) {
   });
 
   // 提供显式清理：登录流程结束后关闭内核与日志流，
-  // 否则子进程与文件句柄会挂住 Node 事件循环导致脚本不退出
+  // 否则子进程与文件句柄会挂住 Node 事件循环导致脚本不退出。
+  // 必须先断开 pipe、等子进程真正退出后再 end()，否则子进程残余输出会触发
+  // ERR_STREAM_WRITE_AFTER_END（曾在 CI 里把正常失败变成未捕获异常）。
   const cleanup = () => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      try {
+        child.stdout.unpipe(logStream);
+        child.stderr.unpipe(logStream);
+      } catch {
+        // 已断开则忽略
+      }
+      try {
+        logStream.end();
+      } catch {
+        // 已关闭则忽略
+      }
+    };
     try {
       child.kill();
     } catch {
       // 已退出则忽略
     }
-    try {
-      logStream.end();
-    } catch {
-      // 已关闭则忽略
+    if (child.exitCode !== null || child.signalCode !== null) {
+      finish();
+    } else {
+      child.once("exit", finish);
+      // 子进程卡住时也不能拖住脚本退出
+      setTimeout(finish, 3000).unref();
     }
   };
 
@@ -1067,6 +1092,9 @@ async function runKeepalive(creds) {
       const probe = await testNode();
       if (!probe.ok) {
         log(`节点可用性测试未通过（${probe.detail}），跳过该节点`);
+        // 探针只看到 CONNECT 被重置，真正原因（如入口 IP 拨号超时）在内核日志里
+        const tail = mihomoLogPath ? tailFile(mihomoLogPath, 5).trim() : "";
+        if (tail) log(`mihomo 日志尾部:\n${tail}`);
         continue;
       }
       if (probe.note) log(`节点可用性预检通过${probe.note}`);
