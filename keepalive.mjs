@@ -36,8 +36,9 @@
  *   只输出最新一封邮件的发送日期，不含标题/发件人等任何邮件内容（脱敏）。
  *
  * 代理与节点轮换：HTTPS_PROXY + CLASH_API 同时设置时（GitHub Actions 上由
- * mihomo 提供），脚本按订阅节点列表逐个切换登录线路；每个节点先经它访问
- * 外网测试地址（默认 Google generate_204）做可用性预检，坏节点直接跳过；
+ * mihomo 提供），脚本按订阅节点列表逐个切换登录线路；每个节点先经它并发访问
+ * 几个外网探针（CLASH_TEST_URL、企业邮箱登录页）做可用性预检，
+ * 任一可达即算可用，全不可达才跳过并打印各探针的失败原因；
  * 登录时触发风控验证码或网络错误则换下一个，直到成功或试完。HTTPS 是端
  * 到端加密隧道，代理只能看到目标域名，看不到密码与邮件内容。
  *
@@ -215,14 +216,19 @@ function sanitizeUrl(url) {
  * 通过 HTTP CONNECT 隧道穿过代理（如 clash/mihomo 的 mixed-port），
  * 返回已与目标完成 TLS 握手的 socket。代理只可见目标域名（SNI），看不到内容。
  */
-function connectThroughProxy(proxyUrl, targetHost, targetPort) {
+function connectThroughProxy(
+  proxyUrl,
+  targetHost,
+  targetPort,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+) {
   return new Promise((resolve, reject) => {
     const proxy = new URL(proxyUrl);
     const socket = net.connect({
       host: proxy.hostname,
       port: Number(proxy.port) || 80,
     });
-    socket.setTimeout(REQUEST_TIMEOUT_MS);
+    socket.setTimeout(timeoutMs);
     let buf = "";
     socket.on("connect", () => {
       socket.write(
@@ -255,7 +261,7 @@ function connectThroughProxy(proxyUrl, targetHost, targetPort) {
     });
     socket.on("timeout", () => {
       socket.destroy();
-      reject(new Error(`代理连接超时（${REQUEST_TIMEOUT_MS}ms）: ${proxyUrl}`));
+      reject(new Error(`代理连接超时（${timeoutMs}ms）: ${proxyUrl}`));
     });
     socket.on("error", reject);
   });
@@ -646,6 +652,7 @@ function httpRequest({
         PROXY_URL,
         target.hostname,
         Number(target.port) || 443,
+        timeoutMs,
       );
       agent = new OneShotHttpsAgent(tunnelSocket);
     }
@@ -893,17 +900,55 @@ async function login(creds) {
   };
 }
 
-/** 节点可用性预检：经当前选中节点访问测试地址，2xx/3xx 即可用 */
-async function testNode() {
+/**
+ * 节点可用性预检：经当前选中节点并发访问几个地址，任一 2xx/3xx 即可用。
+ * 只用单一目标（尤其 Google）会误杀节点：部分线路/时刻访问不到 gstatic，
+ * 但登录企业邮完全正常。因此除可配置的 CLASH_TEST_URL 外，再用真正的目标站
+ * 兜底；失败时返回各探针的具体原因，便于排查。
+ */
+const NODE_PROBES = [
+  ...new Set([
+    CLASH_TEST_URL,
+    // 最终目的就是打开企业邮箱登录页，能访问它就足够本次任务
+    "https://entryhz.qiye.163.com/",
+  ]),
+];
+
+async function probeUrl(url) {
+  const started = Date.now();
   try {
     const resp = await httpRequest({
-      url: CLASH_TEST_URL,
+      url,
+      headers: { "User-Agent": UA },
       timeoutMs: NODE_TEST_TIMEOUT_MS,
     });
-    return resp.status >= 200 && resp.status < 400;
-  } catch {
-    return false;
+    if (resp.status >= 200 && resp.status < 400) return { ok: true, detail: "" };
+    return {
+      ok: false,
+      detail: `${new URL(url).hostname} HTTP ${resp.status}`,
+    };
+  } catch (err) {
+    const reason = err?.code || err?.message || String(err);
+    return {
+      ok: false,
+      detail: `${new URL(url).hostname} ${reason} (${Date.now() - started}ms)`,
+    };
   }
+}
+
+async function testNode() {
+  const results = await Promise.all(NODE_PROBES.map(probeUrl));
+  const hit = results.findIndex((r) => r.ok);
+  if (hit === -1) {
+    return { ok: false, detail: results.map((r) => r.detail).join("; ") };
+  }
+  // 主探针失败、靠兜底探针放行时留下原因，便于判断节点是否只是"Google 不通"
+  const note =
+    hit === 0
+      ? ""
+      : `（${new URL(NODE_PROBES[0]).hostname} 失败: ${results[0].detail}，` +
+        `改用 ${new URL(NODE_PROBES[hit]).hostname}）`;
+  return { ok: true, note };
 }
 
 /**
@@ -1019,10 +1064,12 @@ async function runKeepalive(creds) {
       if (!(await selectNode(node))) continue;
       log(`尝试节点 (${i + 1}/${plan.length}): ${node}`);
       // 先用外网连通性预检节点，坏节点直接跳过，不拿它去碰邮箱登录
-      if (!(await testNode())) {
-        log("节点可用性测试未通过（无法访问外网），跳过该节点");
+      const probe = await testNode();
+      if (!probe.ok) {
+        log(`节点可用性测试未通过（${probe.detail}），跳过该节点`);
         continue;
       }
+      if (probe.note) log(`节点可用性预检通过${probe.note}`);
       // 先核对实际出口：同时对照本机直连出口，防止"看似走了节点、实际直连"
       const egress = await queryEgress();
       if (egress) {

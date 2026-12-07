@@ -23,7 +23,7 @@ node keepalive.mjs -u you@your.domain -p your-password -s "https://订阅链接"
 | `-s, --sub-url` | `CLASH_SUB_URL` | 否 | clash 订阅链接；**不传就直连** |
 | `--node-filter` | `CLASH_NODE_FILTER` | 否 | 节点名通配筛选：`*` 匹配任意字符，无 `*` 即精准匹配，逗号分隔，如 `*日本*,新加坡*` |
 | — | `CLASH_MAX_NODES` | 否 | 最多尝试几个节点，默认 10 |
-| — | `CLASH_TEST_URL` | 否 | 节点可用性预检地址 |
+| — | `CLASH_TEST_URL` | 否 | 节点可用性预检地址（与企业邮箱登录页并发探测，任一可达即可用） |
 | — | `CLASH_SUB_UA` | 否 | 请求订阅时的客户端标识，默认 `mihomo/<内核版本>`；机场按 UA 裁剪节点时可改 |
 | — | `CLASH_GROUP` / `CLASH_MIXED_PORT` / `CLASH_CONTROLLER_PORT` | 否 | 高级调优 |
 
